@@ -1,6 +1,12 @@
-# RustyTerm
+<p align="center">
+  <img src="assets/icon.png" alt="RustyTerm Logo" width="96" height="96" />
+</p>
 
-A lightweight, native Windows **SSH, Local Terminal, and Dual-Pane SFTP** desktop client built with **Rust** and **`eframe` (`egui`)** — zero Electron, zero WebView, ~20–30 MB RAM footprint, and GPU-accelerated UI.
+<h1 align="center">RustyTerm</h1>
+
+<p align="center">
+  A lightweight, native Windows <strong>SSH, Local Terminal, and Dual-Pane SFTP</strong> desktop client built with <strong>Rust</strong> and <code>eframe</code> (<code>egui</code>) — zero Electron, zero WebView, ~20–30 MB RAM footprint, and GPU-accelerated UI.
+</p>
 
 ---
 
