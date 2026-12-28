@@ -1,0 +1,31 @@
+[package]
+name = "rustyterm"
+version = "0.1.0"
+edition = "2021"
+description = "Lightweight native Windows SSH & SFTP desktop client built with Rust and egui"
+
+[dependencies]
+eframe = "0.31"
+egui-phosphor = "0.9"
+vt100 = "0.15"
+portable-pty = "0.8"
+russh = { version = "0.54", default-features = false, features = ["ring"] }
+russh-sftp = "2.1"
+tokio = { version = "1", features = ["rt", "sync", "time", "io-util", "fs", "net"] }
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+keyring = { version = "3.6", features = ["windows-native"] }
+anyhow = "1"
+uuid = { version = "1", features = ["v4"] }
+rfd = "0.15"
+arboard = "3"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winres = "0.1"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true

@@ -1,0 +1,39 @@
+# Rust / Cargo build artifacts
+/target/
+**/*.rs.bk
+*.pdb
+
+# Sensitive SSH / local user config files (never commit credentials or keys)
+*.pem
+*.ppk
+*.key
+id_rsa*
+id_ed25519*
+id_ecdsa*
+known_hosts
+hosts.toml
+settings.toml
+.env
+.env.*
+
+# Logs & temporary files
+*.log
+*.tmp
+*.bak
+
+# Windows OS artifacts
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+
+# macOS / Linux OS artifacts
+.DS_Store
+*~
+
+# IDEs & Editors
+.vscode/
+.idea/
+*.swp
+*.swo
+*.iml
