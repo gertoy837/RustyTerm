@@ -18,6 +18,7 @@ impl RustyTermApp {
         let mut download_entry: Option<SftpEntry> = None;
         let mut select_ssh_tab_id: Option<u64> = None;
         let mut connect_saved_profile: Option<HostProfile> = None;
+        let mut cancel_transfer = false;
 
         let remote_tab_idx = self.resolve_sftp_tab_index();
         let remote_connected = remote_tab_idx.is_some();
@@ -46,6 +47,8 @@ impl RustyTermApp {
         let remote_loading = remote_tab_idx
             .map(|idx| self.tabs[idx].sftp_loading)
             .unwrap_or(false);
+        let remote_progress = remote_tab_idx
+            .and_then(|idx| self.tabs[idx].sftp_progress.clone());
 
         egui::CentralPanel::default()
             .frame(
@@ -1153,21 +1156,104 @@ impl RustyTermApp {
                                 if remote_loading {
                                     ui.add(egui::Spinner::new().size(13.0));
                                 }
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(&status_text)
-                                            .size(12.0)
-                                            .color(theme::text_secondary()),
-                                    )
-                                    .selectable(false)
-                                    .truncate(),
-                                );
+                                if let Some((ref fname, transferred, total)) = remote_progress {
+                                    let pct = if total > 0 {
+                                        ((transferred as f64 / total as f64) * 100.0).min(100.0)
+                                    } else {
+                                        0.0
+                                    };
+                                    let progress_label = if total > 0 {
+                                        format!(
+                                            "{fname}  ({} / {} — {:.0}%)",
+                                            format_size(transferred),
+                                            format_size(total),
+                                            pct
+                                        )
+                                    } else {
+                                        format!("{fname}  ({})", format_size(transferred))
+                                    };
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(progress_label)
+                                                .size(12.0)
+                                                .color(theme::text_primary()),
+                                        )
+                                        .selectable(false)
+                                        .truncate(),
+                                    );
+                                    if total > 0 {
+                                        let (bar_rect, _) = ui.allocate_exact_size(
+                                            Vec2::new(96.0, 6.0),
+                                            egui::Sense::hover(),
+                                        );
+                                        let p = ui.painter();
+                                        p.rect_filled(
+                                            bar_rect,
+                                            CornerRadius::same(3),
+                                            theme::bg_surface(),
+                                        );
+                                        let fill_w = (bar_rect.width() * (pct as f32 / 100.0))
+                                            .clamp(2.0, bar_rect.width());
+                                        p.rect_filled(
+                                            egui::Rect::from_min_size(
+                                                bar_rect.min,
+                                                Vec2::new(fill_w, bar_rect.height()),
+                                            ),
+                                            CornerRadius::same(3),
+                                            theme::accent_primary(),
+                                        );
+                                    }
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new(format!("{} Cancel", icons::X))
+                                                            .size(11.5)
+                                                            .color(theme::danger()),
+                                                    )
+                                                    .fill(Color32::from_rgba_unmultiplied(
+                                                        239, 68, 68, 28,
+                                                    ))
+                                                    .stroke(Stroke::new(
+                                                        1.0_f32,
+                                                        Color32::from_rgba_unmultiplied(
+                                                            239, 68, 68, 90,
+                                                        ),
+                                                    ))
+                                                    .corner_radius(5.0)
+                                                    .min_size(Vec2::new(66.0, 20.0)),
+                                                )
+                                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                                .clicked()
+                                            {
+                                                cancel_transfer = true;
+                                            }
+                                        },
+                                    );
+                                } else {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&status_text)
+                                                .size(12.0)
+                                                .color(theme::text_secondary()),
+                                        )
+                                        .selectable(false)
+                                        .truncate(),
+                                    );
+                                }
                             },
                         );
                     });
             });
 
         // Apply deferred actions
+        if cancel_transfer {
+            if let Some(idx) = self.resolve_sftp_tab_index() {
+                self.tabs[idx].cancel_sftp_transfer();
+            }
+        }
         if trigger_local_refresh {
             self.refresh_local_dir();
         }

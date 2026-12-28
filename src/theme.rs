@@ -462,40 +462,56 @@ pub fn text_secondary() -> Color32 { current().text_secondary }
 #[inline]
 pub fn text_muted() -> Color32 { current().text_muted }
 
-/// Loads crisp native Windows fonts (Segoe UI for UI, Cascadia Mono / Consolas for terminal)
+/// Loads crisp native system fonts (Windows Segoe UI / Cascadia Mono, with Linux & macOS fallbacks)
 /// plus Phosphor vector icons, with automatic fallback to egui's built-in fonts.
 pub fn setup_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
 
     let ui_candidates = [
+        // Windows
         r"C:\Windows\Fonts\segoeui.ttf",
         r"C:\Windows\Fonts\segoeuib.ttf",
+        // macOS
+        "/System/Library/Fonts/SFNS.ttf",
+        "/System/Library/Fonts/Helvetica.ttc",
+        // Linux
+        "/usr/share/fonts/truetype/inter/Inter-Regular.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans.ttf",
     ];
     for path in ui_candidates {
         if let Ok(bytes) = std::fs::read(path) {
             fonts
                 .font_data
-                .insert("windows_ui".to_owned(), Arc::new(FontData::from_owned(bytes)));
+                .insert("system_ui".to_owned(), Arc::new(FontData::from_owned(bytes)));
             if let Some(family) = fonts.families.get_mut(&FontFamily::Proportional) {
-                family.insert(0, "windows_ui".to_owned());
+                family.insert(0, "system_ui".to_owned());
             }
             break;
         }
     }
 
     let mono_candidates = [
+        // Windows
         r"C:\Windows\Fonts\CascadiaMono.ttf",
         r"C:\Windows\Fonts\CascadiaCode.ttf",
         r"C:\Windows\Fonts\consola.ttf",
+        // macOS
+        "/System/Library/Fonts/SFNSMono.ttf",
+        "/System/Library/Fonts/Menlo.ttc",
+        // Linux
+        "/usr/share/fonts/truetype/jetbrains-mono/JetBrainsMono-Regular.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+        "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
     ];
     for path in mono_candidates {
         if let Ok(bytes) = std::fs::read(path) {
             fonts.font_data.insert(
-                "windows_mono".to_owned(),
+                "system_mono".to_owned(),
                 Arc::new(FontData::from_owned(bytes)),
             );
             if let Some(family) = fonts.families.get_mut(&FontFamily::Monospace) {
-                family.insert(0, "windows_mono".to_owned());
+                family.insert(0, "system_mono".to_owned());
             }
             break;
         }

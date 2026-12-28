@@ -4,9 +4,13 @@ use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::Mutex;
 use uuid::Uuid;
 
 const SERVICE_NAME: &str = "rustyterm";
+
+/// Serializes concurrent reads/writes to `known_hosts` across SSH worker tasks.
+static KNOWN_HOSTS_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -210,15 +214,8 @@ pub enum KnownHostStatus {
     Mismatch { expected_fingerprint: String },
 }
 
-/// Loads all stored host fingerprints from `%APPDATA%\rustyterm\known_hosts`.
-pub fn load_known_hosts() -> Result<Vec<KnownHostEntry>> {
-    let path = known_hosts_file_path();
-    if !path.exists() {
-        return Ok(Vec::new());
-    }
-    let content = fs::read_to_string(&path)
-        .with_context(|| format!("Failed to read known_hosts from {}", path.display()))?;
-
+/// Parses known_hosts file content into structured entries.
+fn parse_known_hosts_str(content: &str) -> Vec<KnownHostEntry> {
     let mut entries = Vec::new();
     for line in content.lines() {
         let trimmed = line.trim();
@@ -237,11 +234,72 @@ pub fn load_known_hosts() -> Result<Vec<KnownHostEntry>> {
             fingerprint: fingerprint.to_string(),
         });
     }
-    Ok(entries)
+    entries
+}
+
+/// Checks a host key against in-memory `known_hosts` content.
+fn check_known_host_in_str(
+    content: &str,
+    host_port: &str,
+    key_type: &str,
+    fingerprint: &str,
+) -> KnownHostStatus {
+    let mut mismatched: Option<String> = None;
+
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(stored_host) = parts.next() else {
+            continue;
+        };
+        let Some(stored_key_type) = parts.next() else {
+            continue;
+        };
+        let Some(stored_fp) = parts.next() else {
+            continue;
+        };
+
+        if stored_host.eq_ignore_ascii_case(host_port) {
+            if stored_key_type == key_type && stored_fp == fingerprint {
+                return KnownHostStatus::Trusted;
+            }
+            if stored_key_type == key_type || mismatched.is_none() {
+                mismatched = Some(stored_fp.to_string());
+            }
+        }
+    }
+
+    if let Some(expected_fingerprint) = mismatched {
+        KnownHostStatus::Mismatch {
+            expected_fingerprint,
+        }
+    } else {
+        KnownHostStatus::Unknown
+    }
+}
+
+/// Loads all stored host fingerprints from `%APPDATA%\rustyterm\known_hosts`.
+pub fn load_known_hosts() -> Result<Vec<KnownHostEntry>> {
+    let _guard = KNOWN_HOSTS_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let path = known_hosts_file_path();
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let content = fs::read_to_string(&path)
+        .with_context(|| format!("Failed to read known_hosts from {}", path.display()))?;
+    Ok(parse_known_hosts_str(&content))
 }
 
 /// Removes a specific known host entry from `%APPDATA%\rustyterm\known_hosts`.
 pub fn remove_known_host(host_port: &str, key_type: &str, fingerprint: &str) -> Result<()> {
+    let _guard = KNOWN_HOSTS_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let path = known_hosts_file_path();
     if !path.exists() {
         return Ok(());
@@ -353,50 +411,21 @@ pub fn import_openssh_known_hosts() -> Result<usize> {
 
 /// Checks `%APPDATA%\rustyterm\known_hosts` for `host:port key_type sha256_fingerprint`.
 pub fn check_known_host(host_port: &str, key_type: &str, fingerprint: &str) -> KnownHostStatus {
+    let _guard = KNOWN_HOSTS_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let path = known_hosts_file_path();
     let Ok(content) = fs::read_to_string(&path) else {
         return KnownHostStatus::Unknown;
     };
-
-    let mut mismatched: Option<String> = None;
-
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        let mut parts = trimmed.split_whitespace();
-        let Some(stored_host) = parts.next() else {
-            continue;
-        };
-        let Some(stored_key_type) = parts.next() else {
-            continue;
-        };
-        let Some(stored_fp) = parts.next() else {
-            continue;
-        };
-
-        if stored_host.eq_ignore_ascii_case(host_port) {
-            if stored_key_type == key_type && stored_fp == fingerprint {
-                return KnownHostStatus::Trusted;
-            }
-            if stored_key_type == key_type || mismatched.is_none() {
-                mismatched = Some(stored_fp.to_string());
-            }
-        }
-    }
-
-    if let Some(expected_fingerprint) = mismatched {
-        KnownHostStatus::Mismatch {
-            expected_fingerprint,
-        }
-    } else {
-        KnownHostStatus::Unknown
-    }
+    check_known_host_in_str(&content, host_port, key_type, fingerprint)
 }
 
 /// Appends a newly trusted host fingerprint to `%APPDATA%\rustyterm\known_hosts`.
 pub fn save_known_host(host_port: &str, key_type: &str, fingerprint: &str) -> Result<()> {
+    let _guard = KNOWN_HOSTS_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let path = known_hosts_file_path();
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
@@ -475,5 +504,56 @@ pub fn load_secret(account: &str) -> Option<String> {
 pub fn delete_secret(account: &str) {
     if let Ok(entry) = Entry::new(SERVICE_NAME, account) {
         let _ = entry.delete_credential();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn known_hosts_check_trusted_unknown_and_mismatch() {
+        let sample = "\
+# comment line
+server1.example.com:22 ssh-ed25519 SHA256:aaaa1111
+10.0.0.5:2222 ssh-rsa SHA256:bbbb2222
+";
+        assert_eq!(
+            check_known_host_in_str(sample, "SERVER1.example.com:22", "ssh-ed25519", "SHA256:aaaa1111"),
+            KnownHostStatus::Trusted
+        );
+        assert_eq!(
+            check_known_host_in_str(sample, "server2.example.com:22", "ssh-ed25519", "SHA256:cccc3333"),
+            KnownHostStatus::Unknown
+        );
+        assert_eq!(
+            check_known_host_in_str(sample, "server1.example.com:22", "ssh-ed25519", "SHA256:evil9999"),
+            KnownHostStatus::Mismatch {
+                expected_fingerprint: "SHA256:aaaa1111".to_string(),
+            }
+        );
+
+        let entries = parse_known_hosts_str(sample);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].host_port, "server1.example.com:22");
+        assert_eq!(entries[1].key_type, "ssh-rsa");
+    }
+
+    #[test]
+    fn hosts_config_backward_compatible_toml() {
+        let legacy_toml = r#"
+[[profiles]]
+id = "abc-123"
+name = "Legacy Server"
+host = "192.168.1.10"
+username = "root"
+"#;
+        let parsed: HostsConfig = toml::from_str(legacy_toml).expect("valid legacy TOML");
+        assert_eq!(parsed.profiles.len(), 1);
+        assert_eq!(parsed.profiles[0].port, 22);
+        assert_eq!(parsed.profiles[0].auth, AuthMethod::Password);
+        assert!(parsed.profiles[0].jump_host_id.is_none());
+        assert!(parsed.profiles[0].workspace.is_none());
+        assert!(parsed.workspaces.is_empty());
     }
 }

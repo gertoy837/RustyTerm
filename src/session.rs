@@ -1,4 +1,4 @@
-﻿use crate::app::SCROLLBACK_LEN;
+use crate::app::SCROLLBACK_LEN;
 use crate::config::HostProfile;
 use crate::local_pty::{spawn_local_pty_worker, LocalShell};
 use crate::ssh::{
@@ -6,7 +6,7 @@ use crate::ssh::{
     SftpEntry, SshToUi, UiToSsh,
 };
 use eframe::egui::{self, Vec2};
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use tokio::sync::mpsc::{Receiver, UnboundedSender};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionKind {
@@ -20,7 +20,7 @@ pub struct TabSession {
     pub kind: SessionKind,
     pub profile_id: Option<String>,
     pub(crate) to_ssh: UnboundedSender<UiToSsh>,
-    from_ssh: UnboundedReceiver<SshToUi>,
+    from_ssh: Receiver<SshToUi>,
     pub(crate) conn_state: ConnectionState,
     pub(crate) last_connect_req: Option<ConnectRequest>,
     pub(crate) has_session_output: bool,
@@ -38,6 +38,7 @@ pub struct TabSession {
     pub(crate) sftp_entries: Vec<SftpEntry>,
     pub(crate) sftp_status: String,
     pub(crate) sftp_loading: bool,
+    pub(crate) sftp_progress: Option<(String, u64, u64)>,
 
     pub(crate) host_key_prompt: Option<HostKeyPrompt>,
     pub(crate) host_key_mismatch: Option<HostKeyMismatchAlert>,
@@ -84,6 +85,7 @@ impl TabSession {
             sftp_entries: Vec::new(),
             sftp_status: "Connect to an SSH host to browse files via SFTP.".to_string(),
             sftp_loading: false,
+            sftp_progress: None,
             host_key_prompt: None,
             host_key_mismatch: None,
             selection_start: None,
@@ -125,6 +127,7 @@ impl TabSession {
             sftp_entries: Vec::new(),
             sftp_status: String::new(),
             sftp_loading: false,
+            sftp_progress: None,
             host_key_prompt: None,
             host_key_mismatch: None,
             selection_start: None,
@@ -137,6 +140,47 @@ impl TabSession {
         self.selection_start = None;
         self.selection_end = None;
         self.is_selecting_text = false;
+    }
+
+    /// Resizes the vt100 grid safely (guarding against vt100 0.15.2 scrollback underflow)
+    /// and clears any viewport-relative text selection so highlights never drift out of bounds.
+    pub(crate) fn resize_grid(&mut self, new_rows: u16, new_cols: u16) {
+        let safe_rows = new_rows.max(1);
+        let safe_cols = new_cols.max(1);
+        if safe_cols == self.term_cols && safe_rows == self.term_rows {
+            return;
+        }
+        self.term_cols = safe_cols;
+        self.term_rows = safe_rows;
+        self.clear_selection();
+
+        let saved_scroll = self.scroll_offset;
+        if saved_scroll > 0 {
+            self.parser.set_scrollback(0);
+        }
+        self.parser.set_size(safe_rows, safe_cols);
+        if saved_scroll > 0 {
+            self.parser.set_scrollback(saved_scroll);
+            self.scroll_offset = self.parser.screen().scrollback();
+        }
+    }
+
+    /// Scrolls the vt100 viewport by `lines` (positive = up into scrollback, negative = down)
+    /// and clears any non-dragging selection so highlights never float onto unrelated rows.
+    pub(crate) fn apply_scroll_delta(&mut self, lines: isize) {
+        let new_offset = if lines > 0 {
+            self.scroll_offset
+                .saturating_add(lines as usize)
+                .min(SCROLLBACK_LEN)
+        } else {
+            self.scroll_offset.saturating_sub((-lines) as usize)
+        };
+        let prev = self.scroll_offset;
+        self.parser.set_scrollback(new_offset);
+        self.scroll_offset = self.parser.screen().scrollback();
+        if self.scroll_offset != prev && !self.is_selecting_text {
+            self.clear_selection();
+        }
     }
 
     pub(crate) fn normalized_selection(&self) -> Option<((usize, usize), (usize, usize))> {
@@ -324,6 +368,7 @@ impl TabSession {
         self.sftp_path_input = ".".to_string();
         self.sftp_entries.clear();
         self.sftp_loading = false;
+        self.sftp_progress = None;
         self.sftp_status = "Connect to an SSH host to browse files via SFTP.".to_string();
         self.host_key_mismatch = None;
     }
@@ -345,6 +390,13 @@ impl TabSession {
         self.sftp_loading = true;
         self.sftp_status = "Loading directory...".to_string();
         let _ = self.to_ssh.send(UiToSsh::SftpListDir(path.to_string()));
+    }
+
+    pub(crate) fn cancel_sftp_transfer(&mut self) {
+        if self.is_connected() {
+            let _ = self.to_ssh.send(UiToSsh::CancelSftpTransfer);
+            self.sftp_status = "Cancelling transfer...".to_string();
+        }
     }
 
     pub(crate) fn send_paste(&mut self, text: &str) {
@@ -387,6 +439,7 @@ impl TabSession {
                         }
                     } else if disconnected {
                         self.sftp_loading = false;
+                        self.sftp_progress = None;
                         self.sftp_entries.clear();
                         self.sftp_status = "Offline".to_string();
                     }
@@ -405,8 +458,17 @@ impl TabSession {
                     self.sftp_loading = false;
                     self.sftp_status = format!("{} items", self.sftp_entries.len());
                 }
+                SshToUi::SftpProgress {
+                    filename,
+                    transferred,
+                    total,
+                } => {
+                    self.sftp_loading = true;
+                    self.sftp_progress = Some((filename, transferred, total));
+                }
                 SshToUi::SftpMessage(msg) => {
                     self.sftp_loading = false;
+                    self.sftp_progress = None;
                     self.sftp_status = msg;
                     refresh_local_fs = true;
                     let current = self.sftp_path.clone();
@@ -414,6 +476,7 @@ impl TabSession {
                 }
                 SshToUi::SftpError(err) => {
                     self.sftp_loading = false;
+                    self.sftp_progress = None;
                     self.sftp_status = format!("Error: {err}");
                 }
                 SshToUi::HostKeyPrompt(prompt) => {
@@ -671,6 +734,104 @@ fn is_word_delim(ch: char) -> bool {
         ch,
         '"' | '\'' | '`' | '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | ',' | ';' | '=' | '|' | '&'
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::sync::mpsc;
+
+    fn make_test_tab(rows: u16, cols: u16, data: &[u8]) -> TabSession {
+        let (to_ssh, _rx_cmd) = mpsc::unbounded_channel();
+        let (_tx_evt, from_ssh) = mpsc::channel(16);
+        let mut parser = vt100::Parser::new(rows, cols, SCROLLBACK_LEN);
+        parser.process(data);
+        TabSession {
+            id: 1,
+            title: "Test".to_string(),
+            kind: SessionKind::Ssh,
+            profile_id: None,
+            to_ssh,
+            from_ssh,
+            conn_state: ConnectionState::Disconnected,
+            last_connect_req: None,
+            has_session_output: true,
+            parser,
+            term_cols: cols,
+            term_rows: rows,
+            pty_cols: cols,
+            pty_rows: rows,
+            scroll_offset: 0,
+            last_input_time: 0.0,
+            sftp_path: ".".to_string(),
+            sftp_path_input: ".".to_string(),
+            sftp_entries: Vec::new(),
+            sftp_status: String::new(),
+            sftp_loading: false,
+            sftp_progress: None,
+            host_key_prompt: None,
+            host_key_mismatch: None,
+            selection_start: None,
+            selection_end: None,
+            is_selecting_text: false,
+        }
+    }
+
+    #[test]
+    fn selection_copies_exact_range_and_word_select_works() {
+        let mut tab = make_test_tab(10, 40, b"ssh kacode@103.55.38.207\r\nhello world");
+        tab.selection_start = Some((0, 4));
+        tab.selection_end = Some((0, 23));
+        assert_eq!(
+            tab.get_selected_text().as_deref(),
+            Some("kacode@103.55.38.207")
+        );
+
+        // Reverse drag order normalizes properly
+        tab.selection_start = Some((0, 23));
+        tab.selection_end = Some((0, 4));
+        assert_eq!(
+            tab.get_selected_text().as_deref(),
+            Some("kacode@103.55.38.207")
+        );
+
+        // Word selection
+        tab.select_word_at(1, 7);
+        assert_eq!(tab.get_selected_text().as_deref(), Some("world"));
+    }
+
+    #[test]
+    fn resize_and_scroll_clear_stale_selection_safely() {
+        let mut data = Vec::new();
+        for i in 0..30 {
+            data.extend_from_slice(format!("line-{i:02}\r\n").as_bytes());
+        }
+        let mut tab = make_test_tab(10, 40, &data);
+        tab.selection_start = Some((2, 0));
+        tab.selection_end = Some((2, 6));
+
+        // Scrolling into scrollback clears stale non-dragging selection
+        tab.apply_scroll_delta(5);
+        assert!(tab.scroll_offset > 0);
+        assert!(tab.selection_start.is_none());
+
+        // Resizing while scrolled does not panic and clears selection
+        tab.selection_start = Some((1, 0));
+        tab.selection_end = Some((1, 5));
+        tab.resize_grid(6, 20);
+        assert_eq!(tab.term_rows, 6);
+        assert_eq!(tab.term_cols, 20);
+        assert!(tab.selection_start.is_none());
+    }
+
+    #[test]
+    fn paste_formatting_handles_bracketed_and_crlf() {
+        assert_eq!(format_paste_bytes("a\r\nb\nc", false), b"a\rb\rc");
+        assert_eq!(
+            format_paste_bytes("ls -la\n", true),
+            b"\x1b[200~ls -la\r\x1b[201~"
+        );
+    }
 }
 
 

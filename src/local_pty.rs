@@ -1,10 +1,12 @@
-use crate::ssh::{ConnectionState, SshToUi, UiToSsh};
+use crate::ssh::{ConnectionState, SshToUi, UiToSsh, UI_EVENT_CHANNEL_CAPACITY};
 use eframe::egui;
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use std::time::Duration;
+use tokio::sync::mpsc::error::TrySendError;
+use tokio::sync::mpsc::{self, Receiver, Sender, UnboundedSender};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocalShell {
@@ -43,9 +45,35 @@ fn command_exists(exe: &str) -> bool {
     false
 }
 
-fn send_ui(tx: &UnboundedSender<SshToUi>, ctx: &egui::Context, msg: SshToUi) {
-    let _ = tx.send(msg);
+fn send_ui(tx: &Sender<SshToUi>, ctx: &egui::Context, msg: SshToUi) {
+    let _ = tx.blocking_send(msg);
     ctx.request_repaint();
+}
+
+/// Sends a message with natural backpressure while remaining responsive to `stopped`
+/// so closing or disconnecting a tab never hangs if the UI channel is temporarily full.
+fn send_ui_cancellable(
+    tx: &Sender<SshToUi>,
+    ctx: &egui::Context,
+    mut msg: SshToUi,
+    stopped: &AtomicBool,
+) -> bool {
+    loop {
+        if stopped.load(Ordering::SeqCst) {
+            return false;
+        }
+        match tx.try_send(msg) {
+            Ok(()) => {
+                ctx.request_repaint();
+                return true;
+            }
+            Err(TrySendError::Full(returned)) => {
+                msg = returned;
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            Err(TrySendError::Closed(_)) => return false,
+        }
+    }
 }
 
 /// Spawns a local Windows ConPTY session using `portable-pty` on dedicated OS threads,
@@ -55,9 +83,9 @@ pub fn spawn_local_pty_worker(
     shell: LocalShell,
     cols: u16,
     rows: u16,
-) -> (UnboundedSender<UiToSsh>, UnboundedReceiver<SshToUi>, String) {
+) -> (UnboundedSender<UiToSsh>, Receiver<SshToUi>, String) {
     let (ui_tx, mut ui_rx) = mpsc::unbounded_channel::<UiToSsh>();
-    let (pty_tx, pty_rx) = mpsc::unbounded_channel::<SshToUi>();
+    let (pty_tx, pty_rx) = mpsc::channel::<SshToUi>(UI_EVENT_CHANNEL_CAPACITY);
 
     let (exe, display_name) = shell.resolve();
     let title = display_name.to_string();
@@ -170,14 +198,14 @@ pub fn spawn_local_pty_worker(
                                 break;
                             }
                             Ok(n) => {
-                                if reader_stopped.load(Ordering::SeqCst) {
-                                    break;
-                                }
-                                send_ui(
+                                if !send_ui_cancellable(
                                     &reader_tx,
                                     &reader_ctx,
                                     SshToUi::TerminalData(buf[..n].to_vec()),
-                                );
+                                    &reader_stopped,
+                                ) {
+                                    break;
+                                }
                             }
                         }
                     }

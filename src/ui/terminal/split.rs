@@ -1,7 +1,6 @@
-﻿use super::{paint_terminal_grid_and_cursor, pos_to_term_cell, translate_key};
+use super::{paint_terminal_grid_and_cursor, pos_to_term_cell, translate_key};
 use crate::app::{
     MainView, RustyTermApp, SplitDropResult, SplitDropZone, MAX_TERM_FONT_SIZE, MIN_TERM_FONT_SIZE,
-    SCROLLBACK_LEN,
 };
 use crate::ssh::{ConnectionState, UiToSsh};
 use crate::theme;
@@ -513,19 +512,7 @@ impl RustyTermApp {
                     let new_rows = (inner_rect.height() / row_h).floor().clamp(1.0, 200.0) as u16;
                     {
                         let tab = &mut self.tabs[tab_idx];
-                        if new_cols != tab.term_cols || new_rows != tab.term_rows {
-                            tab.term_cols = new_cols;
-                            tab.term_rows = new_rows;
-                            let saved_scroll = tab.scroll_offset;
-                            if saved_scroll > 0 {
-                                tab.parser.set_scrollback(0);
-                            }
-                            tab.parser.set_size(new_rows.max(1), new_cols.max(1));
-                            if saved_scroll > 0 {
-                                tab.parser.set_scrollback(saved_scroll);
-                                tab.scroll_offset = tab.parser.screen().scrollback();
-                            }
-                        }
+                        tab.resize_grid(new_rows, new_cols);
                         if tab.is_connected()
                             && (new_cols != tab.pty_cols || new_rows != tab.pty_rows)
                         {
@@ -728,15 +715,7 @@ impl RustyTermApp {
                             } else {
                                 raw_lines
                             };
-                            let new_offset = if lines > 0 {
-                                tab.scroll_offset
-                                    .saturating_add(lines as usize)
-                                    .min(SCROLLBACK_LEN)
-                            } else {
-                                tab.scroll_offset.saturating_sub((-lines) as usize)
-                            };
-                            tab.parser.set_scrollback(new_offset);
-                            tab.scroll_offset = tab.parser.screen().scrollback();
+                            tab.apply_scroll_delta(lines);
                         }
                     }
 

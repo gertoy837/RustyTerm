@@ -2,7 +2,7 @@ mod split;
 
 use crate::app::{
     ProfileEditor, RustyTermApp, SplitDropResult, TabSession, MAX_TERM_FONT_SIZE,
-    MIN_TERM_FONT_SIZE, SCROLLBACK_LEN,
+    MIN_TERM_FONT_SIZE,
 };
 use crate::local_pty::LocalShell;
 use crate::ssh::{ConnectionState, UiToSsh};
@@ -86,20 +86,7 @@ impl RustyTermApp {
                     let new_cols = (avail.x / char_w).floor().clamp(1.0, 500.0) as u16;
                     let new_rows = (avail.y / row_h).floor().clamp(1.0, 200.0) as u16;
                     let tab = &mut self.tabs[self.active_tab];
-                    if new_cols != tab.term_cols || new_rows != tab.term_rows {
-                        tab.term_cols = new_cols;
-                        tab.term_rows = new_rows;
-                        // Reset scrollback to 0 during set_size to avoid vt100 0.15.2 grid.rs:125 underflow, then restore
-                        let saved_scroll = tab.scroll_offset;
-                        if saved_scroll > 0 {
-                            tab.parser.set_scrollback(0);
-                        }
-                        tab.parser.set_size(new_rows.max(1), new_cols.max(1));
-                        if saved_scroll > 0 {
-                            tab.parser.set_scrollback(saved_scroll);
-                            tab.scroll_offset = tab.parser.screen().scrollback();
-                        }
-                    }
+                    tab.resize_grid(new_rows, new_cols);
                     // Always sync real panel dimensions to PTY whenever connected and out-of-sync
                     if tab.is_connected()
                         && (new_cols != tab.pty_cols || new_rows != tab.pty_rows)
@@ -501,15 +488,7 @@ impl RustyTermApp {
                         } else {
                             raw_lines
                         };
-                        let new_offset = if lines > 0 {
-                            tab.scroll_offset
-                                .saturating_add(lines as usize)
-                                .min(SCROLLBACK_LEN)
-                        } else {
-                            tab.scroll_offset.saturating_sub((-lines) as usize)
-                        };
-                        tab.parser.set_scrollback(new_offset);
-                        tab.scroll_offset = tab.parser.screen().scrollback();
+                        tab.apply_scroll_delta(lines);
                     }
                 }
 

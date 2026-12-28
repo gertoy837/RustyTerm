@@ -2,17 +2,20 @@ use crate::config::{self, KnownHostStatus};
 use anyhow::{anyhow, Context, Result};
 use eframe::egui;
 use russh::client::{self, Handle};
-use russh::keys::{load_secret_key, HashAlg, PrivateKeyWithHashAlg, PublicKey};
+use russh::keys::{load_secret_key, HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh::{ChannelMsg, Disconnect};
 use russh_sftp::client::SftpSession;
 use russh_sftp::protocol::OpenFlags;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
-use tokio::io;
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
-use tokio::sync::oneshot;
+use tokio::sync::mpsc::{self, Receiver, Sender, UnboundedReceiver, UnboundedSender};
+use tokio::sync::{oneshot, Notify};
+
+pub const UI_EVENT_CHANNEL_CAPACITY: usize = 256;
 
 #[derive(Debug, Clone)]
 pub enum AuthConfig {
@@ -57,6 +60,7 @@ pub enum UiToSsh {
         remote_path: String,
         local_path: PathBuf,
     },
+    CancelSftpTransfer,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,6 +101,11 @@ pub enum SshToUi {
         path: String,
         entries: Vec<SftpEntry>,
     },
+    SftpProgress {
+        filename: String,
+        transferred: u64,
+        total: u64,
+    },
     SftpMessage(String),
     SftpError(String),
     HostKeyPrompt(HostKeyPrompt),
@@ -105,7 +114,7 @@ pub enum SshToUi {
 
 struct SshClientHandler {
     host_port: String,
-    ssh_tx: UnboundedSender<SshToUi>,
+    ssh_tx: Sender<SshToUi>,
     ctx: egui::Context,
 }
 
@@ -114,10 +123,11 @@ impl client::Handler for SshClientHandler {
 
     async fn check_server_key(
         &mut self,
-        server_public_key: &PublicKey,
+        server_public_key: &PublicKeyOrCertificate,
     ) -> std::result::Result<bool, Self::Error> {
-        let key_type = server_public_key.algorithm().as_str().to_string();
-        let fingerprint = server_public_key.fingerprint(HashAlg::Sha256).to_string();
+        let pub_key = server_public_key.public_key();
+        let key_type = pub_key.algorithm().as_str().to_string();
+        let fingerprint = pub_key.fingerprint(HashAlg::Sha256).to_string();
 
         match config::check_known_host(&self.host_port, &key_type, &fingerprint) {
             KnownHostStatus::Trusted => Ok(true),
@@ -133,7 +143,8 @@ impl client::Handler for SshClientHandler {
                         expected_fingerprint,
                         actual_fingerprint: fingerprint,
                     }),
-                );
+                )
+                .await;
                 Ok(false)
             }
             KnownHostStatus::Unknown => {
@@ -147,7 +158,8 @@ impl client::Handler for SshClientHandler {
                         fingerprint: fingerprint.clone(),
                         responder: tx,
                     }),
-                );
+                )
+                .await;
 
                 match rx.await {
                     Ok(true) => {
@@ -185,23 +197,23 @@ fn shared_runtime() -> &'static tokio::runtime::Handle {
 /// so opening many tabs never spawns extra OS threads or runtimes.
 pub fn spawn_ssh_worker(
     egui_ctx: egui::Context,
-) -> (UnboundedSender<UiToSsh>, UnboundedReceiver<SshToUi>) {
+) -> (UnboundedSender<UiToSsh>, Receiver<SshToUi>) {
     let (ui_tx, ui_rx) = mpsc::unbounded_channel::<UiToSsh>();
-    let (ssh_tx, ssh_rx) = mpsc::unbounded_channel::<SshToUi>();
+    let (ssh_tx, ssh_rx) = mpsc::channel::<SshToUi>(UI_EVENT_CHANNEL_CAPACITY);
 
     shared_runtime().spawn(worker_loop(ui_rx, ssh_tx, egui_ctx));
 
     (ui_tx, ssh_rx)
 }
 
-fn send_ui(tx: &UnboundedSender<SshToUi>, ctx: &egui::Context, msg: SshToUi) {
-    let _ = tx.send(msg);
+async fn send_ui(tx: &Sender<SshToUi>, ctx: &egui::Context, msg: SshToUi) {
+    let _ = tx.send(msg).await;
     ctx.request_repaint();
 }
 
 async fn worker_loop(
     mut ui_rx: UnboundedReceiver<UiToSsh>,
-    ssh_tx: UnboundedSender<SshToUi>,
+    ssh_tx: Sender<SshToUi>,
     ctx: egui::Context,
 ) {
     let mut pending_connect: Option<ConnectRequest> = None;
@@ -217,7 +229,8 @@ async fn worker_loop(
                         &ssh_tx,
                         &ctx,
                         SshToUi::StatusChanged(ConnectionState::Disconnected),
-                    );
+                    )
+                    .await;
                     continue;
                 }
                 Some(_) => continue,
@@ -230,7 +243,8 @@ async fn worker_loop(
             &ssh_tx,
             &ctx,
             SshToUi::StatusChanged(ConnectionState::Connecting(label.clone())),
-        );
+        )
+        .await;
 
         match establish_session(&req, &ssh_tx, &ctx).await {
             Ok((jump_session, session, channel)) => {
@@ -238,7 +252,8 @@ async fn worker_loop(
                     &ssh_tx,
                     &ctx,
                     SshToUi::StatusChanged(ConnectionState::Connected(label)),
-                );
+                )
+                .await;
                 pending_connect =
                     run_active_session(jump_session, session, channel, &mut ui_rx, &ssh_tx, &ctx)
                         .await;
@@ -248,7 +263,8 @@ async fn worker_loop(
                     &ssh_tx,
                     &ctx,
                     SshToUi::StatusChanged(ConnectionState::Error(format!("{err:#}"))),
-                );
+                )
+                .await;
             }
         }
     }
@@ -353,20 +369,19 @@ async fn authenticate_session(
 
 async fn establish_session(
     req: &ConnectRequest,
-    ssh_tx: &UnboundedSender<SshToUi>,
+    ssh_tx: &Sender<SshToUi>,
     ctx: &egui::Context,
 ) -> Result<(
     Option<Handle<SshClientHandler>>,
     Handle<SshClientHandler>,
     russh::Channel<client::Msg>,
 )> {
-    let config = Arc::new(client::Config {
-        nodelay: true,
-        keepalive_interval: Some(Duration::from_secs(30)),
-        keepalive_max: 3,
-        inactivity_timeout: None,
-        ..Default::default()
-    });
+    let mut cfg = client::Config::default();
+    cfg.nodelay = true;
+    cfg.keepalive_interval = Some(Duration::from_secs(30));
+    cfg.keepalive_max = 3;
+    cfg.inactivity_timeout = None;
+    let config = Arc::new(cfg);
 
     let (jump_session, mut session) = if let Some(jump) = &req.jump_host {
         // 1. Connect & authenticate to Jump Host (Bastion)
@@ -479,34 +494,68 @@ async fn establish_session(
     Ok((jump_session, session, channel))
 }
 
+struct TransferCancelToken {
+    cancelled: AtomicBool,
+    notify: Notify,
+}
+
+impl TransferCancelToken {
+    fn new() -> Self {
+        Self {
+            cancelled: AtomicBool::new(false),
+            notify: Notify::new(),
+        }
+    }
+
+    fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        self.notify.notify_waiters();
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+}
+
 async fn run_active_session(
     jump_session: Option<Handle<SshClientHandler>>,
     session: Handle<SshClientHandler>,
     mut channel: russh::Channel<client::Msg>,
     ui_rx: &mut UnboundedReceiver<UiToSsh>,
-    ssh_tx: &UnboundedSender<SshToUi>,
+    ssh_tx: &Sender<SshToUi>,
     ctx: &egui::Context,
 ) -> Option<ConnectRequest> {
     let session = Arc::new(session);
     let mut sftp: Option<SftpSession> = None;
     let mut reconnect_req: Option<ConnectRequest> = None;
+    let mut active_transfers: Vec<(tokio::task::AbortHandle, Arc<TransferCancelToken>)> =
+        Vec::new();
+
+    let cancel_transfers =
+        |transfers: &mut Vec<(tokio::task::AbortHandle, Arc<TransferCancelToken>)>| {
+            for (_handle, token) in transfers.drain(..) {
+                token.cancel();
+            }
+        };
 
     loop {
         tokio::select! {
             channel_msg = channel.wait() => {
                 match channel_msg {
                     Some(ChannelMsg::Data { data }) => {
-                        send_ui(ssh_tx, ctx, SshToUi::TerminalData(data.to_vec()));
+                        send_ui(ssh_tx, ctx, SshToUi::TerminalData(data.to_vec())).await;
                     }
                     Some(ChannelMsg::ExtendedData { data, .. }) => {
-                        send_ui(ssh_tx, ctx, SshToUi::TerminalData(data.to_vec()));
+                        send_ui(ssh_tx, ctx, SshToUi::TerminalData(data.to_vec())).await;
                     }
                     Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) | None => {
+                        cancel_transfers(&mut active_transfers);
                         send_ui(
                             ssh_tx,
                             ctx,
                             SshToUi::StatusChanged(ConnectionState::Disconnected),
-                        );
+                        )
+                        .await;
                         break;
                     }
                     _ => {}
@@ -516,13 +565,15 @@ async fn run_active_session(
                 match ui_msg {
                     Some(UiToSsh::SendInput(bytes)) => {
                         if let Err(err) = channel.data(&bytes[..]).await {
+                            cancel_transfers(&mut active_transfers);
                             send_ui(
                                 ssh_tx,
                                 ctx,
                                 SshToUi::StatusChanged(ConnectionState::Error(format!(
                                     "Send error: {err}"
                                 ))),
-                            );
+                            )
+                            .await;
                             break;
                         }
                     }
@@ -530,6 +581,7 @@ async fn run_active_session(
                         let _ = channel.window_change(cols.max(1), rows.max(1), 0, 0).await;
                     }
                     Some(UiToSsh::Disconnect) => {
+                        cancel_transfers(&mut active_transfers);
                         let _ = channel.eof().await;
                         let _ = session
                             .disconnect(Disconnect::ByApplication, "User disconnected", "en")
@@ -538,10 +590,12 @@ async fn run_active_session(
                             ssh_tx,
                             ctx,
                             SshToUi::StatusChanged(ConnectionState::Disconnected),
-                        );
+                        )
+                        .await;
                         break;
                     }
                     Some(UiToSsh::Connect(new_req)) => {
+                        cancel_transfers(&mut active_transfers);
                         let _ = session
                             .disconnect(Disconnect::ByApplication, "Switching host", "en")
                             .await;
@@ -552,26 +606,55 @@ async fn run_active_session(
                         handle_sftp_list(&session, &mut sftp, &path, ssh_tx, ctx).await;
                     }
                     Some(UiToSsh::SftpUpload { local_path, remote_path }) => {
-                        // Spawn on a separate task so large uploads never freeze the SSH terminal
+                        active_transfers.retain(|(h, _)| !h.is_finished());
                         let sess = Arc::clone(&session);
                         let tx = ssh_tx.clone();
                         let ui_ctx = ctx.clone();
-                        tokio::spawn(async move {
-                            handle_sftp_upload_async(sess, local_path, remote_path, tx, ui_ctx)
-                                .await;
-                        });
+                        let cancel = Arc::new(TransferCancelToken::new());
+                        let cancel_clone = Arc::clone(&cancel);
+                        let handle = tokio::spawn(async move {
+                            handle_sftp_upload_async(
+                                sess,
+                                local_path,
+                                remote_path,
+                                tx,
+                                ui_ctx,
+                                cancel_clone,
+                            )
+                            .await;
+                        })
+                        .abort_handle();
+                        active_transfers.push((handle, cancel));
                     }
                     Some(UiToSsh::SftpDownload { remote_path, local_path }) => {
-                        // Spawn on a separate task so large downloads never freeze the SSH terminal
+                        active_transfers.retain(|(h, _)| !h.is_finished());
                         let sess = Arc::clone(&session);
                         let tx = ssh_tx.clone();
                         let ui_ctx = ctx.clone();
-                        tokio::spawn(async move {
-                            handle_sftp_download_async(sess, remote_path, local_path, tx, ui_ctx)
-                                .await;
-                        });
+                        let cancel = Arc::new(TransferCancelToken::new());
+                        let cancel_clone = Arc::clone(&cancel);
+                        let handle = tokio::spawn(async move {
+                            handle_sftp_download_async(
+                                sess,
+                                remote_path,
+                                local_path,
+                                tx,
+                                ui_ctx,
+                                cancel_clone,
+                            )
+                            .await;
+                        })
+                        .abort_handle();
+                        active_transfers.push((handle, cancel));
+                    }
+                    Some(UiToSsh::CancelSftpTransfer) => {
+                        cancel_transfers(&mut active_transfers);
                     }
                     None => {
+                        for (handle, token) in active_transfers.drain(..) {
+                            token.cancel();
+                            handle.abort();
+                        }
                         let _ = session
                             .disconnect(Disconnect::ByApplication, "Tab closed", "en")
                             .await;
@@ -622,13 +705,13 @@ async fn handle_sftp_list(
     session: &Handle<SshClientHandler>,
     sftp_slot: &mut Option<SftpSession>,
     requested_path: &str,
-    ssh_tx: &UnboundedSender<SshToUi>,
+    ssh_tx: &Sender<SshToUi>,
     ctx: &egui::Context,
 ) {
     let sftp = match ensure_sftp(session, sftp_slot).await {
         Ok(s) => s,
         Err(err) => {
-            send_ui(ssh_tx, ctx, SshToUi::SftpError(format!("{err:#}")));
+            send_ui(ssh_tx, ctx, SshToUi::SftpError(format!("{err:#}"))).await;
             return;
         }
     };
@@ -679,7 +762,8 @@ async fn handle_sftp_list(
                     path: resolved_path,
                     entries,
                 },
-            );
+            )
+            .await;
         }
         Err(err) => {
             *sftp_slot = None;
@@ -687,7 +771,8 @@ async fn handle_sftp_list(
                 ssh_tx,
                 ctx,
                 SshToUi::SftpError(format!("Failed to list '{}': {err}", resolved_path)),
-            );
+            )
+            .await;
         }
     }
 }
@@ -696,13 +781,19 @@ async fn handle_sftp_upload_async(
     session: Arc<Handle<SshClientHandler>>,
     local_path: PathBuf,
     remote_path: String,
-    ssh_tx: UnboundedSender<SshToUi>,
+    ssh_tx: Sender<SshToUi>,
     ctx: egui::Context,
+    cancel: Arc<TransferCancelToken>,
 ) {
+    let filename = local_path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| remote_path.clone());
+
     let sftp = match open_sftp_session(&session).await {
         Ok(s) => s,
         Err(err) => {
-            send_ui(&ssh_tx, &ctx, SshToUi::SftpError(format!("{err:#}")));
+            send_ui(&ssh_tx, &ctx, SshToUi::SftpError(format!("{err:#}"))).await;
             return;
         }
     };
@@ -717,10 +808,12 @@ async fn handle_sftp_upload_async(
                     "Cannot open local file '{}': {err}",
                     local_path.display()
                 )),
-            );
+            )
+            .await;
             return;
         }
     };
+    let total = local_file.metadata().await.map(|m| m.len()).unwrap_or(0);
 
     let mut remote_file = match sftp
         .open_with_flags(
@@ -735,43 +828,152 @@ async fn handle_sftp_upload_async(
                 &ssh_tx,
                 &ctx,
                 SshToUi::SftpError(format!("Cannot create remote file '{remote_path}': {err}")),
-            );
+            )
+            .await;
             return;
         }
     };
 
-    match io::copy(&mut local_file, &mut remote_file).await {
-        Ok(bytes) => {
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut transferred: u64 = 0;
+    let mut last_report = Instant::now();
+    send_ui(
+        &ssh_tx,
+        &ctx,
+        SshToUi::SftpProgress {
+            filename: filename.clone(),
+            transferred: 0,
+            total,
+        },
+    )
+    .await;
+
+    loop {
+        if cancel.is_cancelled() {
+            drop(remote_file);
+            let _ = sftp.remove_file(&remote_path).await;
             send_ui(
                 &ssh_tx,
                 &ctx,
-                SshToUi::SftpMessage(format!("Uploaded {bytes} bytes to {remote_path}")),
-            );
+                SshToUi::SftpMessage(format!("Upload cancelled: {filename}")),
+            )
+            .await;
+            return;
         }
-        Err(err) => {
-            send_ui(
-                &ssh_tx,
-                &ctx,
-                SshToUi::SftpError(format!("Upload failed: {err}")),
-            );
+
+        let read_res = tokio::select! {
+            _ = cancel.notify.notified() => {
+                drop(remote_file);
+                let _ = sftp.remove_file(&remote_path).await;
+                send_ui(
+                    &ssh_tx,
+                    &ctx,
+                    SshToUi::SftpMessage(format!("Upload cancelled: {filename}")),
+                )
+                .await;
+                return;
+            }
+            res = local_file.read(&mut buf) => res,
+        };
+
+        match read_res {
+            Ok(0) => break,
+            Ok(n) => {
+                let write_res = tokio::select! {
+                    _ = cancel.notify.notified() => {
+                        drop(remote_file);
+                        let _ = sftp.remove_file(&remote_path).await;
+                        send_ui(
+                            &ssh_tx,
+                            &ctx,
+                            SshToUi::SftpMessage(format!("Upload cancelled: {filename}")),
+                        )
+                        .await;
+                        return;
+                    }
+                    res = remote_file.write_all(&buf[..n]) => res,
+                };
+                if let Err(err) = write_res {
+                    send_ui(
+                        &ssh_tx,
+                        &ctx,
+                        SshToUi::SftpError(format!("Upload failed: {err}")),
+                    )
+                    .await;
+                    return;
+                }
+                transferred += n as u64;
+                if last_report.elapsed() >= Duration::from_millis(100) {
+                    last_report = Instant::now();
+                    send_ui(
+                        &ssh_tx,
+                        &ctx,
+                        SshToUi::SftpProgress {
+                            filename: filename.clone(),
+                            transferred,
+                            total,
+                        },
+                    )
+                    .await;
+                }
+            }
+            Err(err) => {
+                send_ui(
+                    &ssh_tx,
+                    &ctx,
+                    SshToUi::SftpError(format!("Upload read failed: {err}")),
+                )
+                .await;
+                return;
+            }
         }
     }
+
+    if let Err(err) = remote_file.flush().await {
+        send_ui(
+            &ssh_tx,
+            &ctx,
+            SshToUi::SftpError(format!("Upload flush failed: {err}")),
+        )
+        .await;
+        return;
+    }
+
+    send_ui(
+        &ssh_tx,
+        &ctx,
+        SshToUi::SftpMessage(format!("Uploaded {transferred} bytes to {remote_path}")),
+    )
+    .await;
 }
 
 async fn handle_sftp_download_async(
     session: Arc<Handle<SshClientHandler>>,
     remote_path: String,
     local_path: PathBuf,
-    ssh_tx: UnboundedSender<SshToUi>,
+    ssh_tx: Sender<SshToUi>,
     ctx: egui::Context,
+    cancel: Arc<TransferCancelToken>,
 ) {
+    let filename = local_path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| remote_path.clone());
+
     let sftp = match open_sftp_session(&session).await {
         Ok(s) => s,
         Err(err) => {
-            send_ui(&ssh_tx, &ctx, SshToUi::SftpError(format!("{err:#}")));
+            send_ui(&ssh_tx, &ctx, SshToUi::SftpError(format!("{err:#}"))).await;
             return;
         }
     };
+
+    let total = sftp
+        .metadata(&remote_path)
+        .await
+        .ok()
+        .and_then(|m| m.size)
+        .unwrap_or(0);
 
     let mut remote_file = match sftp.open(&remote_path).await {
         Ok(f) => f,
@@ -780,7 +982,8 @@ async fn handle_sftp_download_async(
                 &ssh_tx,
                 &ctx,
                 SshToUi::SftpError(format!("Cannot open remote file '{remote_path}': {err}")),
-            );
+            )
+            .await;
             return;
         }
     };
@@ -795,29 +998,116 @@ async fn handle_sftp_download_async(
                     "Cannot create local file '{}': {err}",
                     local_path.display()
                 )),
-            );
+            )
+            .await;
             return;
         }
     };
 
-    match io::copy(&mut remote_file, &mut local_file).await {
-        Ok(bytes) => {
-            send_ui(
-                &ssh_tx,
-                &ctx,
-                SshToUi::SftpMessage(format!(
-                    "Downloaded {bytes} bytes to {}",
-                    local_path.display()
-                )),
-            );
-        }
-        Err(err) => {
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut transferred: u64 = 0;
+    let mut last_report = Instant::now();
+    send_ui(
+        &ssh_tx,
+        &ctx,
+        SshToUi::SftpProgress {
+            filename: filename.clone(),
+            transferred: 0,
+            total,
+        },
+    )
+    .await;
+
+    loop {
+        if cancel.is_cancelled() {
+            drop(local_file);
             let _ = tokio::fs::remove_file(&local_path).await;
             send_ui(
                 &ssh_tx,
                 &ctx,
-                SshToUi::SftpError(format!("Download failed: {err}")),
-            );
+                SshToUi::SftpMessage(format!("Download cancelled: {filename}")),
+            )
+            .await;
+            return;
+        }
+
+        let read_res = tokio::select! {
+            _ = cancel.notify.notified() => {
+                drop(local_file);
+                let _ = tokio::fs::remove_file(&local_path).await;
+                send_ui(
+                    &ssh_tx,
+                    &ctx,
+                    SshToUi::SftpMessage(format!("Download cancelled: {filename}")),
+                )
+                .await;
+                return;
+            }
+            res = remote_file.read(&mut buf) => res,
+        };
+
+        match read_res {
+            Ok(0) => break,
+            Ok(n) => {
+                if let Err(err) = local_file.write_all(&buf[..n]).await {
+                    drop(local_file);
+                    let _ = tokio::fs::remove_file(&local_path).await;
+                    send_ui(
+                        &ssh_tx,
+                        &ctx,
+                        SshToUi::SftpError(format!("Download write failed: {err}")),
+                    )
+                    .await;
+                    return;
+                }
+                transferred += n as u64;
+                if last_report.elapsed() >= Duration::from_millis(100) {
+                    last_report = Instant::now();
+                    send_ui(
+                        &ssh_tx,
+                        &ctx,
+                        SshToUi::SftpProgress {
+                            filename: filename.clone(),
+                            transferred,
+                            total,
+                        },
+                    )
+                    .await;
+                }
+            }
+            Err(err) => {
+                drop(local_file);
+                let _ = tokio::fs::remove_file(&local_path).await;
+                send_ui(
+                    &ssh_tx,
+                    &ctx,
+                    SshToUi::SftpError(format!("Download failed: {err}")),
+                )
+                .await;
+                return;
+            }
         }
     }
+
+    if let Err(err) = local_file.flush().await {
+        drop(local_file);
+        let _ = tokio::fs::remove_file(&local_path).await;
+        send_ui(
+            &ssh_tx,
+            &ctx,
+            SshToUi::SftpError(format!("Download flush failed: {err}")),
+        )
+        .await;
+        return;
+    }
+
+    send_ui(
+        &ssh_tx,
+        &ctx,
+        SshToUi::SftpMessage(format!(
+            "Downloaded {transferred} bytes to {}",
+            local_path.display()
+        )),
+    )
+    .await;
 }
