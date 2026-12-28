@@ -15,8 +15,6 @@
 
 ![RustyTerm Preview](assets/preview.png)
 
-<sub><em>Catatan: Simpan screenshot tampilan utama aplikasi sebagai <code>assets/preview.png</code> agar banner di atas tampil otomatis di GitHub.</em></sub>
-
 </div>
 
 ---
