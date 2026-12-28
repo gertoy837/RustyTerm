@@ -779,20 +779,20 @@ mod tests {
 
     #[test]
     fn selection_copies_exact_range_and_word_select_works() {
-        let mut tab = make_test_tab(10, 40, b"ssh kacode@103.55.38.207\r\nhello world");
+        let mut tab = make_test_tab(10, 40, b"ssh demo@198.51.100.10\r\nhello world");
         tab.selection_start = Some((0, 4));
-        tab.selection_end = Some((0, 23));
+        tab.selection_end = Some((0, 21));
         assert_eq!(
             tab.get_selected_text().as_deref(),
-            Some("kacode@103.55.38.207")
+            Some("demo@198.51.100.10")
         );
 
         // Reverse drag order normalizes properly
-        tab.selection_start = Some((0, 23));
+        tab.selection_start = Some((0, 21));
         tab.selection_end = Some((0, 4));
         assert_eq!(
             tab.get_selected_text().as_deref(),
-            Some("kacode@103.55.38.207")
+            Some("demo@198.51.100.10")
         );
 
         // Word selection
