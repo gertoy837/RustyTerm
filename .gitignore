@@ -37,3 +37,9 @@ $RECYCLE.BIN/
 *.swp
 *.swo
 *.iml
+
+# Inno Setup & Release Output
+/dist/
+*.exe
+*.zip
+*.msi
