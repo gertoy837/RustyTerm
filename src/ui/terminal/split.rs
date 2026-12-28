@@ -144,7 +144,7 @@ impl RustyTermApp {
             (
                 target_pane.shrink(4.0),
                 None,
-                format!("{}  Swap Ã‚Â· {target_title}", icons::ARROWS_LEFT_RIGHT),
+                format!("{}  Swap \u{00B7} {target_title}", icons::ARROWS_LEFT_RIGHT),
                 SplitDropResult::Swap {
                     a_id: drag_tab_id,
                     b_id: target_tab_id,
@@ -154,7 +154,7 @@ impl RustyTermApp {
             (
                 target_pane.shrink(4.0),
                 None,
-                format!("{}  Replace Ã‚Â· {target_title}", icons::ARROWS_LEFT_RIGHT),
+                format!("{}  Replace \u{00B7} {target_title}", icons::ARROWS_LEFT_RIGHT),
                 SplitDropResult::Replace { target_tab_id },
             )
         } else {
@@ -220,7 +220,7 @@ impl RustyTermApp {
                 (
                     preview.shrink(4.0),
                     Some(rem),
-                    format!("{dir_icon}  {dir_name} Ã‚Â· {drag_title}"),
+                    format!("{dir_icon}  {dir_name} \u{00B7} {drag_title}"),
                     SplitDropResult::SplitTarget {
                         target_tab_id,
                         zone,
@@ -230,7 +230,7 @@ impl RustyTermApp {
                 (
                     target_pane.shrink(4.0),
                     None,
-                    format!("{}  Replace Ã‚Â· {target_title}", icons::ARROWS_LEFT_RIGHT),
+                    format!("{}  Replace \u{00B7} {target_title}", icons::ARROWS_LEFT_RIGHT),
                     SplitDropResult::Replace { target_tab_id },
                 )
             }
@@ -671,7 +671,7 @@ impl RustyTermApp {
                         let status_text = match &self.tabs[tab_idx].conn_state {
                             ConnectionState::Connecting(t) => format!("Connecting to {t}..."),
                             ConnectionState::Error(e) => format!("Connection Failed:\n{e}"),
-                            _ => "Idle tab Ã¢â‚¬â€ select a Saved Host or Local Terminal".to_string(),
+                            _ => "Idle tab \u{2014} select a Saved Host or Local Terminal".to_string(),
                         };
                         let sp = ui.painter_at(inner_rect);
                         sp.text(

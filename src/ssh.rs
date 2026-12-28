@@ -14,16 +14,46 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc::{self, Receiver, Sender, UnboundedReceiver, UnboundedSender};
 use tokio::sync::{oneshot, Notify};
+use zeroize::Zeroize;
 
 pub const UI_EVENT_CHANNEL_CAPACITY: usize = 256;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum AuthConfig {
     Password(String),
     PrivateKey {
         path: String,
         passphrase: Option<String>,
     },
+}
+
+impl std::fmt::Debug for AuthConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            AuthConfig::Password(_) => f.debug_tuple("Password").field(&"[REDACTED]").finish(),
+            AuthConfig::PrivateKey { path, passphrase } => f
+                .debug_struct("PrivateKey")
+                .field("path", path)
+                .field(
+                    "passphrase",
+                    &passphrase.as_ref().map(|_| "[REDACTED]"),
+                )
+                .finish(),
+        }
+    }
+}
+
+impl Drop for AuthConfig {
+    fn drop(&mut self) {
+        match self {
+            AuthConfig::Password(pw) => pw.zeroize(),
+            AuthConfig::PrivateKey { passphrase, .. } => {
+                if let Some(p) = passphrase {
+                    p.zeroize();
+                }
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1110,4 +1140,25 @@ async fn handle_sftp_download_async(
         )),
     )
     .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auth_config_debug_redacts_secrets() {
+        let pw = AuthConfig::Password("super-secret-password".to_string());
+        let dbg_pw = format!("{pw:?}");
+        assert!(!dbg_pw.contains("super-secret-password"));
+        assert!(dbg_pw.contains("REDACTED"));
+
+        let key = AuthConfig::PrivateKey {
+            path: "/home/user/.ssh/id_ed25519".to_string(),
+            passphrase: Some("my-passphrase".to_string()),
+        };
+        let dbg_key = format!("{key:?}");
+        assert!(!dbg_key.contains("my-passphrase"));
+        assert!(dbg_key.contains("REDACTED"));
+    }
 }

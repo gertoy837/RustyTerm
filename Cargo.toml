@@ -20,6 +20,7 @@ uuid = { version = "1", features = ["v4"] }
 rfd = "0.15"
 arboard = "3"
 image = { version = "0.25", default-features = false, features = ["png"] }
+zeroize = "1"
 
 [target.'cfg(windows)'.build-dependencies]
 winres = "0.1"

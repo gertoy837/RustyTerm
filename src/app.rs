@@ -1,4 +1,4 @@
-﻿use crate::config::{self, AppSettings, AuthMethod, HostProfile, HostsConfig, KnownHostEntry};
+use crate::config::{self, AppSettings, AuthMethod, HostProfile, HostsConfig, KnownHostEntry};
 use crate::local_pty::LocalShell;
 use crate::ssh::{AuthConfig, ConnectRequest, JumpHostConfig};
 use crate::theme;
@@ -6,6 +6,7 @@ use eframe::egui::{self, Vec2};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
+use zeroize::Zeroize;
 
 pub(crate) const MIN_TERM_FONT_SIZE: f32 = 11.0;
 pub(crate) const MAX_TERM_FONT_SIZE: f32 = 26.0;
@@ -97,6 +98,12 @@ impl ProfileEditor {
     }
 }
 
+impl Drop for ProfileEditor {
+    fn drop(&mut self) {
+        self.secret.zeroize();
+    }
+}
+
 pub(crate) use crate::session::{SplitDropResult, SplitDropZone, SplitGroup, SplitNode, TabSession};
 
 pub(crate) struct NewConnectionModal {
@@ -129,6 +136,28 @@ impl NewConnectionModal {
             just_opened: true,
         }
     }
+}
+
+impl Drop for NewConnectionModal {
+    fn drop(&mut self) {
+        self.secret.zeroize();
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum PendingSftpTransfer {
+    Upload {
+        tab_id: u64,
+        filename: String,
+        local_path: PathBuf,
+        remote_path: String,
+    },
+    Download {
+        tab_id: u64,
+        filename: String,
+        remote_path: String,
+        local_path: PathBuf,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -204,6 +233,7 @@ pub struct RustyTermApp {
     pub(crate) remote_search: String,
     pub(crate) sftp_target_tab_id: Option<u64>,
     pub(crate) sftp_split_ratio: f32,
+    pub(crate) sftp_overwrite_confirm: Option<PendingSftpTransfer>,
 }
 
 impl RustyTermApp {
@@ -276,6 +306,7 @@ impl RustyTermApp {
             remote_search: String::new(),
             sftp_target_tab_id: None,
             sftp_split_ratio: 0.5,
+            sftp_overwrite_confirm: None,
         }
     }
 
@@ -764,6 +795,7 @@ impl eframe::App for RustyTermApp {
         self.render_workspace_modal(ctx);
         self.render_bulk_delete_modal(ctx);
         self.render_host_key_modals(ctx);
+        self.render_sftp_overwrite_modal(ctx);
 
         if self.dragging_tab_idx.is_some() && ctx.input(|i| i.pointer.any_released()) {
             self.dragging_tab_idx = None;

@@ -1,4 +1,4 @@
-﻿use crate::app::RustyTermApp;
+use crate::app::RustyTermApp;
 use crate::config::{self, KnownHostEntry};
 use crate::theme;
 use eframe::egui::{
@@ -128,7 +128,7 @@ impl RustyTermApp {
                                 && ui
                                     .add(
                                         egui::Button::new(
-                                            RichText::new("Ã—")
+                                            RichText::new("\u{00D7}")
                                                 .size(14.0)
                                                 .color(theme::text_muted()),
                                         )
@@ -232,9 +232,9 @@ impl RustyTermApp {
                                         .unwrap_or(false);
 
                                     let card_fill = if was_hovered {
-                                        Color32::from_rgb(31, 35, 48) // #1F2330
+                                        theme::bg_card_hover()
                                     } else {
-                                        theme::bg_surface() // #191C26
+                                        theme::bg_card()
                                     };
 
                                     let (card_rect, card_resp) = ui.allocate_exact_size(
@@ -335,7 +335,8 @@ impl RustyTermApp {
                                     child_ui.horizontal(|ui| {
                                         ui.spacing_mut().item_spacing = Vec2::new(6.0, 0.0);
                                         egui::Frame::new()
-                                            .fill(theme::bg_modal())
+                                            .fill(theme::bg_segment_track())
+                                            .stroke(Stroke::new(1.0_f32, theme::border_subtle()))
                                             .corner_radius(4.0)
                                             .inner_margin(Margin::symmetric(6, 1))
                                             .show(ui, |ui| {

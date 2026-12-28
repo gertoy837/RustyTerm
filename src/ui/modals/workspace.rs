@@ -208,7 +208,7 @@ impl RustyTermApp {
                                 ui.set_width(ui.available_width());
                                 for name in &preview_names {
                                     ui.label(
-                                        RichText::new(format!("Ã¢â‚¬Â¢ {name}"))
+                                        RichText::new(format!("\u{2022} {name}"))
                                             .size(12.5)
                                             .color(theme::text_primary()),
                                     );

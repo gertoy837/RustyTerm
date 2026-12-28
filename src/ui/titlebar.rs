@@ -1,4 +1,4 @@
-﻿use crate::app::{MainView, RustyTermApp, SplitDropZone};
+use crate::app::{MainView, RustyTermApp, SplitDropZone};
 use crate::local_pty::LocalShell;
 use crate::ssh::ConnectionState;
 use crate::theme;
@@ -98,7 +98,7 @@ impl RustyTermApp {
                                                             egui::CursorIcon::PointingHand,
                                                         )
                                                         .on_hover_text(
-                                                            "Click to view Split Group Â· Right-click for options",
+                                                            "Click to view Split Group \u{00B7} Right-click for options",
                                                         );
 
                                                     let close_rect = egui::Rect::from_min_size(
@@ -863,7 +863,7 @@ impl RustyTermApp {
                         ui.painter().text(
                             egui::pos2(pill_rect.left() + 10.0, pill_rect.center().y),
                             egui::Align2::LEFT_CENTER,
-                            format!("â€¢ {short_label}"),
+                            format!("\u{2022} {short_label}"),
                             FontId::proportional(12.0),
                             dot_color,
                         );

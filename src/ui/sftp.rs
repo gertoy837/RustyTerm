@@ -1,5 +1,6 @@
-use crate::app::{normalize_local_path, LocalFsEntry, RustyTermApp};
+use crate::app::{normalize_local_path, LocalFsEntry, PendingSftpTransfer, RustyTermApp};
 use crate::config::HostProfile;
+use crate::session::TabSession;
 use crate::ssh::{ConnectionState, SftpEntry, UiToSsh};
 use crate::theme;
 use eframe::egui::{
@@ -275,7 +276,7 @@ impl RustyTermApp {
                                                         && ui
                                                             .add(
                                                                 egui::Button::new(
-                                                                    RichText::new("Ã—")
+                                                                    RichText::new("\u{00D7}")
                                                                         .size(13.0)
                                                                         .color(theme::text_muted()),
                                                                 )
@@ -424,7 +425,7 @@ impl RustyTermApp {
                                                         painter.rect_filled(
                                                             row_rect,
                                                             CornerRadius::same(4),
-                                                            theme::bg_surface(),
+                                                            theme::bg_card_hover(),
                                                         );
                                                     }
                                                     painter.line_segment(
@@ -849,7 +850,7 @@ impl RustyTermApp {
                                                         && ui
                                                             .add(
                                                                 egui::Button::new(
-                                                                    RichText::new("Ã—")
+                                                                    RichText::new("\u{00D7}")
                                                                         .size(13.0)
                                                                         .color(theme::text_muted()),
                                                                 )
@@ -990,7 +991,7 @@ impl RustyTermApp {
                                                         painter.rect_filled(
                                                             row_rect,
                                                             CornerRadius::same(4),
-                                                            theme::bg_surface(),
+                                                            theme::bg_card_hover(),
                                                         );
                                                     }
                                                     painter.line_segment(
@@ -1278,34 +1279,78 @@ impl RustyTermApp {
         if let Some(entry) = upload_entry {
             if let Some(idx) = self.resolve_sftp_tab_index() {
                 let remote_path = join_remote_path(&self.tabs[idx].sftp_path, &entry.name);
-                let tab = &mut self.tabs[idx];
-                tab.sftp_loading = true;
-                tab.sftp_status = format!("Uploading {} -> {}...", entry.name, remote_path);
-                let _ = tab.to_ssh.send(UiToSsh::SftpUpload {
-                    local_path: entry.path,
-                    remote_path,
-                });
+                let exists_remote = self.tabs[idx]
+                    .sftp_entries
+                    .iter()
+                    .any(|e| !e.is_dir && e.name == entry.name);
+                if exists_remote {
+                    self.sftp_overwrite_confirm = Some(PendingSftpTransfer::Upload {
+                        tab_id: self.tabs[idx].id,
+                        filename: entry.name,
+                        local_path: entry.path,
+                        remote_path,
+                    });
+                } else {
+                    start_sftp_upload(
+                        &mut self.tabs[idx],
+                        entry.path,
+                        remote_path,
+                        &entry.name,
+                    );
+                }
             }
         }
         if let Some(entry) = download_entry {
             if let Some(idx) = self.resolve_sftp_tab_index() {
                 let local_dest = self.local_path.join(&entry.name);
                 let remote_path = join_remote_path(&self.tabs[idx].sftp_path, &entry.name);
-                let tab = &mut self.tabs[idx];
-                tab.sftp_loading = true;
-                tab.sftp_status = format!(
-                    "Downloading {} -> {}...",
-                    entry.name,
-                    local_dest.display()
-                );
-                let _ = tab.to_ssh.send(UiToSsh::SftpDownload {
-                    remote_path,
-                    local_path: local_dest,
-                });
+                if local_dest.exists() {
+                    self.sftp_overwrite_confirm = Some(PendingSftpTransfer::Download {
+                        tab_id: self.tabs[idx].id,
+                        filename: entry.name,
+                        remote_path,
+                        local_path: local_dest,
+                    });
+                } else {
+                    start_sftp_download(
+                        &mut self.tabs[idx],
+                        remote_path,
+                        local_dest,
+                        &entry.name,
+                    );
+                }
             }
         }
     }
 
+}
+
+pub(crate) fn start_sftp_upload(
+    tab: &mut TabSession,
+    local_path: PathBuf,
+    remote_path: String,
+    filename: &str,
+) {
+    tab.sftp_loading = true;
+    tab.sftp_status = format!("Uploading {filename} -> {remote_path}...");
+    let _ = tab.to_ssh.send(UiToSsh::SftpUpload {
+        local_path,
+        remote_path,
+    });
+}
+
+pub(crate) fn start_sftp_download(
+    tab: &mut TabSession,
+    remote_path: String,
+    local_path: PathBuf,
+    filename: &str,
+) {
+    tab.sftp_loading = true;
+    tab.sftp_status = format!("Downloading {filename} -> {}...", local_path.display());
+    let _ = tab.to_ssh.send(UiToSsh::SftpDownload {
+        remote_path,
+        local_path,
+    });
 }
 
 fn entry_kind(name: &str, is_dir: bool) -> String {

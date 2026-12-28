@@ -22,6 +22,7 @@ impl RustyTermApp {
             || self.profile_editor.is_some()
             || self.workspace_modal.is_some()
             || self.confirm_bulk_delete_ids.is_some()
+            || self.sftp_overwrite_confirm.is_some()
             || self.current_tab().host_key_prompt.is_some()
             || self.current_tab().host_key_mismatch.is_some();
 

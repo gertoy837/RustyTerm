@@ -1,4 +1,4 @@
-﻿mod connection;
+mod connection;
 mod host_key;
 mod workspace;
 
@@ -248,6 +248,179 @@ pub(super) fn show_text_edit_select_all(
         output.state.store(ui.ctx(), output.response.id);
     }
     output.response
+}
+
+impl crate::app::RustyTermApp {
+    pub(crate) fn render_sftp_overwrite_modal(&mut self, ctx: &egui::Context) {
+        let Some(pending) = self.sftp_overwrite_confirm.clone() else {
+            return;
+        };
+
+        let mut close_modal = render_modal_backdrop(ctx, "sftp_overwrite_backdrop");
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            close_modal = true;
+        }
+        let mut confirm = false;
+
+        let (direction, filename, dest_label) = match &pending {
+            crate::app::PendingSftpTransfer::Upload {
+                filename,
+                remote_path,
+                ..
+            } => (
+                "Remote file already exists",
+                filename.as_str(),
+                remote_path.clone(),
+            ),
+            crate::app::PendingSftpTransfer::Download {
+                filename,
+                local_path,
+                ..
+            } => (
+                "Local file already exists",
+                filename.as_str(),
+                local_path.display().to_string(),
+            ),
+        };
+
+        egui::Area::new(egui::Id::new("sftp_overwrite_modal_card"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .constrain(true)
+            .show(ctx, |ui| {
+                modal_card_frame().show(ui, |ui| {
+                    ui.set_width(390.0);
+                    ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+
+                    // Header
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("{}  Overwrite File?", icons::WARNING))
+                                .size(16.0)
+                                .strong()
+                                .color(theme::warning()),
+                        );
+                        ui.with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                if modal_close_button(ui).clicked() {
+                                    close_modal = true;
+                                }
+                            },
+                        );
+                    });
+
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "{direction}. Do you want to replace \"{filename}\"?"
+                        ))
+                        .size(13.0)
+                        .color(theme::text_primary()),
+                    );
+
+                    ui.add_space(4.0);
+                    egui::Frame::new()
+                        .fill(theme::bg_input())
+                        .corner_radius(CornerRadius::same(6))
+                        .stroke(Stroke::new(1.0_f32, theme::border_subtle()))
+                        .inner_margin(Margin::symmetric(10, 7))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&dest_label)
+                                        .monospace()
+                                        .size(12.0)
+                                        .color(theme::text_secondary()),
+                                )
+                                .wrap(),
+                            );
+                        });
+
+                    ui.add_space(16.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let overwrite_bg = theme::danger();
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("Overwrite")
+                                        .strong()
+                                        .size(13.0)
+                                        .color(theme::contrast_text_for(overwrite_bg)),
+                                )
+                                .fill(overwrite_bg)
+                                .stroke(Stroke::NONE)
+                                .corner_radius(7.0)
+                                .min_size(Vec2::new(96.0, 32.0)),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            confirm = true;
+                        }
+
+                        ui.add_space(4.0);
+
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("Cancel")
+                                        .size(13.0)
+                                        .color(theme::text_primary()),
+                                )
+                                .fill(theme::bg_card())
+                                .stroke(Stroke::NONE)
+                                .corner_radius(7.0)
+                                .min_size(Vec2::new(78.0, 32.0)),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            close_modal = true;
+                        }
+                    });
+                });
+            });
+
+        if confirm {
+            self.sftp_overwrite_confirm = None;
+            match pending {
+                crate::app::PendingSftpTransfer::Upload {
+                    tab_id,
+                    filename,
+                    local_path,
+                    remote_path,
+                } => {
+                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                        crate::ui::sftp::start_sftp_upload(
+                            tab,
+                            local_path,
+                            remote_path,
+                            &filename,
+                        );
+                    }
+                }
+                crate::app::PendingSftpTransfer::Download {
+                    tab_id,
+                    filename,
+                    remote_path,
+                    local_path,
+                } => {
+                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                        crate::ui::sftp::start_sftp_download(
+                            tab,
+                            remote_path,
+                            local_path,
+                            &filename,
+                        );
+                    }
+                }
+            }
+        } else if close_modal {
+            self.sftp_overwrite_confirm = None;
+        }
+    }
 }
 
 

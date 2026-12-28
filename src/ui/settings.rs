@@ -1,4 +1,4 @@
-﻿use crate::app::{RustyTermApp, MAX_TERM_FONT_SIZE, MIN_TERM_FONT_SIZE};
+use crate::app::{RustyTermApp, MAX_TERM_FONT_SIZE, MIN_TERM_FONT_SIZE};
 use crate::config;
 use crate::theme;
 use eframe::egui::{
@@ -276,7 +276,7 @@ impl RustyTermApp {
                                     );
                                     ui.label(
                                         RichText::new(
-                                            "Adjust base terminal monospace size (11 â€“ 26 px)",
+                                            "Adjust base terminal monospace size (11 \u{2013} 26 px)",
                                         )
                                         .size(12.0)
                                         .color(theme::text_secondary()),
@@ -515,7 +515,7 @@ impl RustyTermApp {
                     ];
 
                     let tabs_items: &[(&str, &str)] = &[
-                        ("Ctrl + W / Klik Ã—", "Tutup tab aktif"),
+                        ("Ctrl + W / Klik \u{00D7}", "Tutup tab aktif"),
                         (
                             "Scroll Wheel",
                             "Geser daftar tab ke kiri / kanan (di atas tab bar)",

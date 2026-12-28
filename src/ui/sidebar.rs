@@ -1,4 +1,4 @@
-﻿use crate::app::{MainView, ProfileEditor, RustyTermApp, WorkspaceModal};
+use crate::app::{MainView, ProfileEditor, RustyTermApp, WorkspaceModal};
 use crate::config::{self, HostProfile};
 use crate::theme;
 use eframe::egui::{
@@ -26,6 +26,7 @@ impl RustyTermApp {
             || self.profile_editor.is_some()
             || self.workspace_modal.is_some()
             || self.confirm_bulk_delete_ids.is_some()
+            || self.sftp_overwrite_confirm.is_some()
             || self.current_tab().host_key_prompt.is_some()
             || self.current_tab().host_key_mismatch.is_some();
 
@@ -172,7 +173,7 @@ impl RustyTermApp {
                     p.text(
                         clr_rect.center(),
                         egui::Align2::CENTER_CENTER,
-                        "Ã—",
+                        "\u{00D7}",
                         FontId::proportional(13.5),
                         if clr_resp.hovered() {
                             theme::text_primary()
@@ -802,7 +803,7 @@ impl RustyTermApp {
                                 p.text(
                                     egui::pos2(empty_rect.left() + 10.0, empty_rect.center().y),
                                     egui::Align2::LEFT_CENTER,
-                                    "Empty workspace â€” drag hosts here",
+                                    "Empty workspace \u{2014} drag hosts here",
                                     FontId::proportional(11.5),
                                     if drop_on_empty {
                                         theme::text_primary()
@@ -877,7 +878,7 @@ impl RustyTermApp {
                                         egui::CursorIcon::PointingHand
                                     })
                                     .on_hover_text(
-                                        "Click to connect / focus tab Â· Drag to reorder Â· Right-click for options",
+                                        "Click to connect / focus tab \u{00B7} Drag to reorder \u{00B7} Right-click for options",
                                     );
 
                                 if can_reorder
@@ -1130,7 +1131,7 @@ impl RustyTermApp {
                                     ui.menu_button("Move to Workspace", |ui| {
                                         let is_none = cur_ws.is_none();
                                         let none_label = if is_none {
-                                            "â€¢ None (General)"
+                                            "\u{2022} None (General)"
                                         } else {
                                             "None (General)"
                                         };
@@ -1144,7 +1145,7 @@ impl RustyTermApp {
                                         for ws in &workspaces_snapshot {
                                             let selected = cur_ws.as_deref() == Some(ws.as_str());
                                             let lbl = if selected {
-                                                format!("â€¢ {ws}")
+                                                format!("\u{2022} {ws}")
                                             } else {
                                                 ws.clone()
                                             };
