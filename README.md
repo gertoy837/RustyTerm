@@ -10,6 +10,8 @@
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20(x64)-0078D6?logo=windows&logoColor=white)](https://github.com/gertoy837/RustyTerm/releases/latest)
 [![License: Non-Commercial](https://img.shields.io/badge/License-Non--Commercial-F59E0B.svg)](LICENSE)
 [![GitHub Release](https://img.shields.io/github/v/release/gertoy837/RustyTerm?include_prereleases&label=Release&color=6366F1)](https://github.com/gertoy837/RustyTerm/releases/latest)
+[![Support on Trakteer](https://img.shields.io/badge/Trakteer-Support-be1e2d)](https://trakteer.id/gertoy837/tip)
+[![Support on Ko-fi](https://img.shields.io/badge/Ko--fi-Support-ff5e5b?logo=ko-fi&logoColor=white)](https://ko-fi.com/gertoy837)
 
 <br />
 
