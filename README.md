@@ -101,6 +101,15 @@ Unduh versi rilis terbaru langsung dari halaman **[GitHub Releases](https://gith
 
 ---
 
+## Dukung Pengembangan
+
+Jika **RustyTerm** membantu alur kerja harian Anda dan ingin mendukung pengembangan fitur-fitur berikutnya, Anda bisa mentraktir kopi melalui tautan berikut:
+
+[![Support on Trakteer](https://img.shields.io/badge/Trakteer-Indonesia-be1e2d?style=for-the-badge)](https://trakteer.id/gertoy837/tip)
+[![Support on Ko-fi](https://img.shields.io/badge/Ko--fi-International-ff5e5b?style=for-the-badge&logo=ko-fi&logoColor=white)](https://ko-fi.com/gertoy837)
+
+---
+
 ## Kontribusi & Lisensi
 
 Menemukan bug, punya ide fitur baru, atau ingin ikut berkontribusi? Silakan buka **[GitHub Issues](https://github.com/gertoy837/RustyTerm/issues)** atau kirim **Pull Request** di repositori [RustyTerm](https://github.com/gertoy837/RustyTerm).
